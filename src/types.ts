@@ -78,8 +78,12 @@ export interface GithubAnalyzeArgs {
 export interface GithubReadArgs {
   repo?: string;
   paths?: string[];
+  dir?: string;
+  ext?: string[];
   branch?: string;
   line_range?: number[];
+  full?: boolean;
+  max_files?: number;
 }
 
 export interface GithubIssuesArgs {

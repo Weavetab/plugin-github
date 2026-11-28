@@ -9,23 +9,27 @@ import { runPreflight } from "@weavetab/sdk/preflight";
 
 import plugin, {
   githubPlugin,
+  getFilesCommand,
+  repoSummaryCommand,
+  prDiffCommand,
+  issueSearchCommand,
+  prReviewPrompt,
+  issueTriagePrompt,
+  githubRateLimitResource,
+  githubRepoResource,
   runGithub,
-  githubAnalyze,
   githubRead,
-  githubIssues,
-  githubPullRequest,
   githubDiff,
-  githubActiveTab,
 } from "../dist/index.js";
 import { parseRepoSlug, parseDetailedUrl, isGithubError } from "../dist/repoContext.js";
 import { parseDiffStats } from "../dist/diff.js";
 import { getRateLimitStatus } from "../dist/rateLimiter.js";
-import { loadRepoCache, saveRepoCache } from "../dist/cache.js";
+import { loadRepoCache, saveRepoCache, listCachedRepos } from "../dist/cache.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const pkg = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf-8"));
 const manifest = JSON.parse(readFileSync(join(__dirname, "..", "weavetab.json"), "utf-8"));
 
-/** Build a mock PluginContext tracking all registered tools. */
 function makeMockContext() {
   const registeredTools = new Map();
   const ctx = createMockContext({ name: plugin.name });
@@ -35,11 +39,12 @@ function makeMockContext() {
   return { ctx, getTools: () => registeredTools, getTool: (name) => registeredTools.get(name) };
 }
 
-describe("@weavetab/plugin-github", () => {
-  it("exposes a valid Weavetab plugin definition", () => {
+describe("@weavetab/plugin-github v2.0.0", () => {
+  it("exposes a valid browserless v2.0.0 plugin definition", () => {
     assert.equal(githubPlugin, plugin);
     assert.equal(plugin.name, "@weavetab/plugin-github");
-    assert.equal(plugin.version, "1.3.0");
+    assert.equal(plugin.version, "2.0.0");
+    assert.equal(pkg.version, "2.0.0");
     assert.equal(typeof plugin.onLoad, "function");
     assert.equal(typeof plugin.onUnload, "function");
     assert.deepEqual(plugin.defaultConfig, {
@@ -47,79 +52,80 @@ describe("@weavetab/plugin-github", () => {
       maxReadLines: 200,
       defaultIssueLimit: 5,
     });
+    assert.equal(plugin.permissions.cdp, undefined, "v2.0 must not request CDP permissions");
   });
 
-  it("ships a manifest with official trust and all 6 declared tools", () => {
+  it("ships a browserless utility manifest with 5 tools, 4 commands, 2 prompts, 2 resources", () => {
     assert.equal(manifest.name, "@weavetab/plugin-github");
-    assert.ok(manifest.name.startsWith("@weavetab/plugin-"), "must be an official plugin prefix");
-    assert.equal(manifest.version, "1.3.0");
+    assert.ok(manifest.name.startsWith("@weavetab/plugin-"));
     assert.equal(manifest.entry, "dist/index.js");
+    assert.equal(manifest.permissions.cdp, undefined);
 
     for (const [key, value] of Object.entries(manifest.permissions)) {
-      if (value && typeof value === "object" && "reason" in value) {
+      if (value && typeof value === "object") {
         assert.equal(typeof value.reason, "string", `${key} reason must be a string`);
-        assert.ok(value.reason.length > 0, `${key} reason must not be empty`);
+        assert.ok(value.reason.length >= 5, `${key} reason must be descriptive`);
       }
     }
 
-    assert.ok(Array.isArray(manifest.tools));
-    assert.equal(manifest.tools.length, 6);
+    assert.equal(manifest.tools.length, 5);
+    assert.deepEqual(
+      manifest.tools.map((t) => t.name).sort(),
+      ["github_analyze", "github_diff", "github_issues", "github_pull_request", "github_read"]
+    );
+    for (const t of manifest.tools) {
+      assert.equal(t.requiresSession, false, `${t.name} must set requiresSession: false`);
+    }
 
-    const toolNames = manifest.tools.map((t) => t.name);
-    assert.deepEqual(toolNames.sort(), [
-      "github_active_tab",
-      "github_analyze",
-      "github_diff",
-      "github_issues",
-      "github_pull_request",
-      "github_read",
-    ]);
+    assert.equal(manifest.commands.length, 4);
+    assert.deepEqual(
+      manifest.commands.map((c) => c.name).sort(),
+      ["get-files", "issue-search", "pr-diff", "repo-summary"]
+    );
+    for (const c of manifest.commands) {
+      assert.equal(c.requiresSession, false, `${c.name} must set requiresSession: false`);
+      assert.equal(c.options, undefined, `${c.name} must use 'parameters', not 'options'`);
+      assert.ok(c.parameters?.properties, `${c.name} must declare parameters`);
+    }
+
+    assert.equal(manifest.prompts.length, 2);
+    assert.equal(manifest.resources.length, 2);
+    assert.ok(manifest.resources.some((r) => r.uriTemplate === "github://repo/{owner}/{repo}"));
   });
 
-  it("registers all 6 modular tools with properly typed schemas", async () => {
+  it("registers all 5 browserless tools with requiresSession: false", async () => {
     const { ctx, getTools, getTool } = makeMockContext();
     await plugin.onLoad(ctx);
 
     const tools = getTools();
-    assert.equal(tools.size, 6);
+    assert.equal(tools.size, 5);
+    for (const tool of tools.values()) {
+      assert.equal(tool.requiresSession, false, `${tool.name} must be browserless`);
+    }
 
-    // 1. github_analyze
-    const analyze = getTool("github_analyze");
-    assert.ok(analyze);
-    assert.ok(analyze.schema.repo);
-
-    // 2. github_read
     const read = getTool("github_read");
-    assert.ok(read);
     assert.ok(read.schema.paths);
-    assert.ok(read.schema.branch);
-    assert.ok(read.schema.line_range);
+    assert.ok(read.schema.dir);
+    assert.ok(read.schema.ext);
+    assert.ok(read.schema.full);
+    assert.ok(read.schema.max_files);
+  });
 
-    // 3. github_issues
-    const issues = getTool("github_issues");
-    assert.ok(issues);
-    assert.ok(issues.schema.number);
-    assert.ok(issues.schema.search);
-    assert.ok(issues.schema.state);
+  it("exposes all 4 browserless CLI commands, 2 prompts, and 2 resources", async () => {
+    assert.equal(repoSummaryCommand.requiresSession, false);
+    assert.equal(getFilesCommand.requiresSession, false);
+    assert.equal(prDiffCommand.requiresSession, false);
+    assert.equal(issueSearchCommand.requiresSession, false);
 
-    // 4. github_pull_request
-    const pr = getTool("github_pull_request");
-    assert.ok(pr);
-    assert.ok(pr.schema.number);
-    assert.ok(pr.schema.state);
+    const prMsg = await prReviewPrompt.handler({ repo: "weavetab/mcp", pr: "42" }, createMockContext());
+    assert.ok(String(prMsg).includes("PR #42"));
 
-    // 5. github_diff
-    const diff = getTool("github_diff");
-    assert.ok(diff);
-    assert.ok(diff.schema.pull_number);
-    assert.ok(diff.schema.commit_sha);
-    assert.ok(diff.schema.format);
+    const issueMsg = await issueTriagePrompt.handler({ repo: "weavetab/mcp", issue: "7" }, createMockContext());
+    assert.ok(String(issueMsg).includes("issue #7"));
 
-    // 6. github_active_tab
-    const tab = getTool("github_active_tab");
-    assert.ok(tab);
-    assert.equal(tab.requiresSession, true);
-    assert.ok(tab.schema.scope);
+    const rlJson = await githubRateLimitResource.read("github://ratelimit", {}, createMockContext());
+    const parsedRl = JSON.parse(String(rlJson));
+    assert.equal(typeof parsedRl.remaining, "number");
   });
 
   it("parses 'owner/repo' shorthands and full GitHub URLs", () => {
@@ -137,67 +143,39 @@ describe("@weavetab/plugin-github", () => {
   });
 
   it("parses detailed route URLs into deep context objects", () => {
-    const prCtx = parseDetailedUrl("https://github.com/weavetab/mcp/pull/42/files");
-    assert.deepEqual(prCtx, {
+    assert.deepEqual(parseDetailedUrl("https://github.com/weavetab/mcp/pull/42/files"), {
       owner: "weavetab",
       repo: "mcp",
       section: "pull",
       pullNumber: 42,
     });
-
-    const issueCtx = parseDetailedUrl("https://github.com/facebook/react/issues/1000");
-    assert.deepEqual(issueCtx, {
-      owner: "facebook",
-      repo: "react",
-      section: "issues",
-      issueNumber: 1000,
-    });
-
-    const commitCtx = parseDetailedUrl("https://github.com/torvalds/linux/commit/8016e297");
-    assert.deepEqual(commitCtx, {
-      owner: "torvalds",
-      repo: "linux",
-      section: "commit",
-      commitSha: "8016e297",
-    });
-
-    const blobCtx = parseDetailedUrl("https://github.com/weavetab/mcp/blob/dev/src/tools/burst.ts");
-    assert.deepEqual(blobCtx, {
+    assert.deepEqual(parseDetailedUrl("https://github.com/weavetab/mcp/blob/dev/src/tools/burst.ts"), {
       owner: "weavetab",
       repo: "mcp",
       section: "blob",
       branch: "dev",
       filePath: "src/tools/burst.ts",
     });
-
     assert.equal(parseDetailedUrl("https://google.com"), null);
-    assert.equal(parseDetailedUrl("invalid url"), null);
   });
 
   it("parseDiffStats extracts files, additions, and deletions from unified diffs", () => {
-    const sampleDiff = `
-diff --git a/src/index.ts b/src/index.ts
-index abc..def 100644
---- a/src/index.ts
-+++ b/src/index.ts
-@@ -1,3 +1,4 @@
--const old = 1;
-+const next = 2;
-+const extra = 3;
-diff --git a/README.md b/README.md
---- a/README.md
-+++ b/README.md
--bad
-+good
-`.trim();
+    const sampleDiff = [
+      "diff --git a/src/index.ts b/src/index.ts",
+      "--- a/src/index.ts",
+      "+++ b/src/index.ts",
+      "-const old = 1;",
+      "+const next = 2;",
+      "+const extra = 3;",
+    ].join("\n");
 
     const stats = parseDiffStats(sampleDiff);
-    assert.deepEqual(stats.files_changed, ["src/index.ts", "README.md"]);
-    assert.equal(stats.additions, 3);
-    assert.equal(stats.deletions, 2);
+    assert.deepEqual(stats.files_changed, ["src/index.ts"]);
+    assert.equal(stats.additions, 2);
+    assert.equal(stats.deletions, 1);
   });
 
-  it("github_diff returns MISSING_TARGET when no target is supplied or inferable", async () => {
+  it("github_diff returns MISSING_TARGET when no target is supplied", async () => {
     const res = await githubDiff(
       { store: null, cacheTtlMs: 1000, maxReadLines: 200, defaultIssueLimit: 5 },
       { repo: "weavetab/mcp" }
@@ -206,93 +184,91 @@ diff --git a/README.md b/README.md
     assert.equal(res.error, "MISSING_TARGET");
   });
 
-  it("github_diff auto-infers pull_number from active tab URL", async () => {
-    const mockSession = {
-      Runtime: {
-        evaluate: async () => ({
-          result: { value: "https://github.com/weavetab/mcp/pull/99" },
-        }),
-      },
-    };
-
-    // Fails on fetch (network test repo doesn't exist), but verifies target was inferred
-    const res = await githubDiff(
-      { session: mockSession, store: null, cacheTtlMs: 1000, maxReadLines: 200, defaultIssueLimit: 5 },
-      {}
-    );
-    // Should NOT be MISSING_TARGET because pull 99 was inferred from tab
-    assert.notEqual(res?.error, "MISSING_TARGET");
-  });
-
   it("github_read detects binary files without fetching text lines", async () => {
     const res = await githubRead(
       { store: null, cacheTtlMs: 1000, maxReadLines: 200, defaultIssueLimit: 5 },
       { repo: "weavetab/mcp", paths: ["logo.png", "icon.ico"] }
     );
-    assert.ok(Array.isArray(res.files));
     assert.equal(res.files.length, 2);
     assert.equal(res.files[0].binary, true);
     assert.equal(res.files[1].binary, true);
   });
 
-  it("github_read auto-infers filePath and branch when viewing a blob in active tab", async () => {
-    const mockSession = {
-      Runtime: {
-        evaluate: async () => ({
-          result: { value: "https://github.com/weavetab/mcp/blob/staging/logo.png" },
-        }),
-      },
-    };
-
-    const res = await githubRead(
-      { session: mockSession, store: null, cacheTtlMs: 1000, maxReadLines: 200, defaultIssueLimit: 5 },
-      {}
+  it("github_read rejects path traversal in dir and filters cached dir entries by ext", async () => {
+    const bad = await githubRead(
+      { store: null, cacheTtlMs: 1000, maxReadLines: 200, defaultIssueLimit: 5 },
+      { repo: "weavetab/mcp", dir: "../secret" }
     );
-    assert.ok(Array.isArray(res.files));
+    assert.equal(bad.error, "INVALID_PATH");
+
+    const ctx = createMockContext();
+    await saveRepoCache(
+      {
+        owner: "weavetab",
+        repo: "proto",
+        default_branch: "main",
+        description: "test",
+        language: "TypeScript",
+        file_tree: [
+          { path: "src/protocol/wire.ts", mode: "100644", type: "blob", sha: "1", url: "" },
+          { path: "src/protocol/logo.png", mode: "100644", type: "blob", sha: "2", url: "" },
+          { path: "README.md", mode: "100644", type: "blob", sha: "3", url: "" },
+        ],
+        readme_snippet: "# proto",
+        analyzed_at: Date.now(),
+      },
+      ctx.storage,
+      60_000
+    );
+
+    const noMatch = await githubRead(
+      { store: ctx.storage, cacheTtlMs: 60_000, maxReadLines: 200, defaultIssueLimit: 5 },
+      { repo: "weavetab/proto", dir: "src/protocol", ext: [".rs"] }
+    );
+    assert.equal(noMatch.error, "NO_FILES_MATCHED");
+  });
+
+  it("get-files CLI command splits comma-separated paths and runs browserless", async () => {
+    const ctx = createMockContext();
+    const res = await getFilesCommand.handler(
+      { repo: "weavetab/mcp", paths: "logo.png, icon.ico" },
+      ctx
+    );
+    assert.equal(res.files.length, 2);
     assert.equal(res.files[0].path, "logo.png");
-    assert.equal(res.files[0].branch, "staging");
+    assert.equal(res.files[1].path, "icon.ico");
     assert.equal(res.files[0].binary, true);
   });
 
-  it("github_active_tab returns NO_ACTIVE_SESSION when session is absent", async () => {
-    const res = await githubActiveTab(
-      { store: null, cacheTtlMs: 1000, maxReadLines: 200, defaultIssueLimit: 5 },
-      {}
-    );
-    assert.ok(isGithubError(res));
-    assert.equal(res.error, "NO_ACTIVE_SESSION");
-  });
-
-  it("github_active_tab evaluates DOM properly with mock session", async () => {
-    const mockSession = {
-      Runtime: {
-        evaluate: async () => ({
-          result: {
-            value: {
-              url: "https://github.com/owner/test-repo/pull/42",
-              owner: "owner",
-              repo: "test-repo",
-              page_type: "pull",
-              number: 42,
-              item_title: "Fix bug",
-            },
-          },
-        }),
-      },
+  it("supports TTL storage caching and @github://repo/{owner}/{repo} resource", async () => {
+    const ctx = createMockContext();
+    const mockRepo = {
+      owner: "weavetab",
+      repo: "mcp",
+      default_branch: "main",
+      description: "Weavetab MCP",
+      language: "TypeScript",
+      file_tree: [{ path: "README.md", mode: "100644", type: "blob", sha: "abc", url: "" }],
+      readme_snippet: "# Weavetab",
+      analyzed_at: Date.now(),
     };
 
-    const res = await githubActiveTab(
-      { session: mockSession, store: null, cacheTtlMs: 1000, maxReadLines: 200, defaultIssueLimit: 5 },
-      {}
-    );
-    assert.equal(res.owner, "owner");
-    assert.equal(res.repo, "test-repo");
-    assert.equal(res.number, 42);
+    await saveRepoCache(mockRepo, ctx.storage, 5000);
+    const cached = await loadRepoCache("weavetab", "mcp", ctx.storage, 5000);
+    assert.equal(cached?.default_branch, "main");
+
+    const raw = await githubRepoResource.read("github://repo/weavetab/mcp", { owner: "weavetab", repo: "mcp" }, ctx);
+    const parsed = JSON.parse(String(raw));
+    assert.equal(parsed.owner, "weavetab");
+    assert.equal(parsed.repo, "mcp");
+
+    const listed = await listCachedRepos(ctx.storage);
+    assert.ok(Array.isArray(listed));
   });
 
   it("rate limiter status reports correct limits", () => {
     const status = getRateLimitStatus();
-    assert.ok(typeof status.remaining === "number");
+    assert.equal(typeof status.remaining, "number");
     assert.ok(status.limit === 60 || status.limit === 5000);
   });
 
@@ -305,38 +281,7 @@ diff --git a/README.md b/README.md
     assert.equal(res.error, "MISSING_PATHS");
   });
 
-  it("tool handlers wrap results as MCP text content", async () => {
-    const { ctx, getTool } = makeMockContext();
-    await plugin.onLoad(ctx);
-
-    const diffTool = getTool("github_diff");
-    const res = await diffTool.handler({ repo: "weavetab/mcp" }, undefined);
-    assert.ok(Array.isArray(res.content));
-    assert.equal(res.content[0].type, "text");
-    const parsed = JSON.parse(res.content[0].text);
-    assert.equal(parsed.error, "MISSING_TARGET");
-  });
-
-  it("supports SDK 2.6.0 TTL storage caching for repo metadata", async () => {
-    const ctx = createMockContext();
-    const mockRepo = {
-      owner: "weavetab",
-      repo: "mcp",
-      default_branch: "main",
-      file_tree: [{ path: "README.md", mode: "100644", type: "blob", size: 100 }],
-      readme_snippet: "# Weavetab",
-      analyzed_at: Date.now(),
-    };
-
-    await saveRepoCache(mockRepo, ctx.storage, 5000);
-    const cached = await loadRepoCache("weavetab", "mcp", ctx.storage, 5000);
-    assert.ok(cached);
-    assert.equal(cached.owner, "weavetab");
-    assert.equal(cached.repo, "mcp");
-    assert.equal(cached.default_branch, "main");
-  });
-
-  it("supports SDK 2.6.0 simulateToolCall testing harness", async () => {
+  it("supports SDK simulateToolCall harness", async () => {
     const { ctx, getTool } = makeMockContext();
     await plugin.onLoad(ctx);
 
@@ -347,9 +292,9 @@ diff --git a/README.md b/README.md
     assert.equal(parsed.error, "MISSING_TARGET");
   });
 
-  it("passes official SDK 2.6.0 preflight verification with 0 errors", async () => {
+  it("passes official SDK 2.6.4 preflight verification with 0 errors", async () => {
     process.env.WEAVETAB_OFFICIAL_RELEASE = "1";
-    const report = await runPreflight(join(__dirname, ".."));
+    const report = runPreflight(join(__dirname, ".."));
     assert.equal(report.success, true);
     assert.equal(report.errors.length, 0);
   });

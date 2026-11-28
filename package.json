@@ -1,7 +1,7 @@
 {
   "name": "@weavetab/plugin-github",
-  "version": "1.3.0",
-  "description": "Official Weavetab GitHub plugin - modular repository analysis, raw source reads, issues, pull requests, raw diffs, and active-tab DOM inspection without burning browser turns or API quota.",
+  "version": "2.0.0",
+  "description": "Official Weavetab GitHub utility - browserless repository analysis, raw file and directory reads, issues, pull requests, diffs, and CLI commands without launching a browser or burning API quota.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -15,18 +15,17 @@
     "dist",
     "weavetab.json",
     "README.md",
-    "AGENTS.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
-    "preflight": "weavetab preflight",
+    "preflight": "weavetab-sdk preflight",
     "test": "node --test test/*.test.mjs",
-    "prepublishOnly": "npm run build && weavetab preflight"
+    "prepublishOnly": "npm run build && npm run preflight"
   },
   "dependencies": {
-    "@weavetab/sdk": "^2.6.2"
+    "@weavetab/sdk": "^2.6.4"
   },
   "devDependencies": {
     "@types/node": "^20.19.0",
@@ -43,7 +42,10 @@
     "pull-requests",
     "browser-automation"
   ],
-  "author": "Weavetab (https://weavetab.dev)",
+  "author": {
+    "name": "Weavetab",
+    "url": "https://weavetab.dev"
+  },
   "license": "MIT",
   "homepage": "https://github.com/Weavetab/plugin-github",
   "repository": {
@@ -54,7 +56,7 @@
     "url": "https://github.com/Weavetab/plugin-github/issues"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.19.0"
   },
   "publishConfig": {
     "access": "public"

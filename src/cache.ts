@@ -11,10 +11,6 @@ function cacheFile(owner: string, repo: string): string {
   return `${CACHE_SUBDIR}/${safeSegment(owner)}_${safeSegment(repo)}.json`;
 }
 
-/**
- * Load a previously analyzed repository from the plugin's isolated storage.
- * Returns null when absent, malformed, or older than `ttlMs`.
- */
 export async function loadRepoCache(
   owner: string,
   repo: string,
@@ -24,33 +20,58 @@ export async function loadRepoCache(
   if (!store) return null;
   const key = cacheFile(owner, repo);
 
-  if (typeof (store as any).getWithExpiry === "function") {
-    const cached = (await (store as any).getWithExpiry(key)) as GithubRepoCache | null;
-    if (cached) return cached;
+  if (typeof store.getWithExpiry === "function") {
+    const hit = await store.getWithExpiry<GithubRepoCache>(key);
+    if (hit) return hit;
   }
 
   if (typeof store.getJSON !== "function") return null;
-  const data = await store.getJSON<GithubRepoCache>(key);
-  if (!data || typeof data.analyzed_at !== "number") return null;
-  if (Date.now() - data.analyzed_at > ttlMs) return null; // stale
-  return data;
+  const entry = await store.getJSON<GithubRepoCache>(key);
+  if (!entry || typeof entry.analyzed_at !== "number") return null;
+  if (Date.now() - entry.analyzed_at > ttlMs) return null;
+  return entry;
 }
 
-/** Persist an analysis result into the plugin's isolated storage. */
 export async function saveRepoCache(
-  data: GithubRepoCache,
+  entry: GithubRepoCache,
   store: PluginStorage | undefined | null,
   ttlMs?: number
 ): Promise<void> {
   if (!store) return;
-  const key = cacheFile(data.owner, data.repo);
+  const key = cacheFile(entry.owner, entry.repo);
 
-  if (ttlMs && typeof (store as any).setWithExpiry === "function") {
-    await (store as any).setWithExpiry(key, data, ttlMs);
+  if (ttlMs && typeof store.setWithExpiry === "function") {
+    await store.setWithExpiry(key, entry, ttlMs);
     return;
   }
 
   if (typeof store.setJSON === "function") {
-    await store.setJSON(key, data);
+    await store.setJSON(key, entry);
+  }
+}
+
+export async function listCachedRepos(
+  store: PluginStorage | undefined | null
+): Promise<Array<{ owner: string; repo: string }>> {
+  if (!store || typeof store.list !== "function") return [];
+  try {
+    const names = await store.list(CACHE_SUBDIR);
+    const repos: Array<{ owner: string; repo: string }> = [];
+    for (const file of names) {
+      if (!file.endsWith(".json")) continue;
+      const key = `${CACHE_SUBDIR}/${file}`;
+      const hit =
+        typeof store.getWithExpiry === "function"
+          ? await store.getWithExpiry<GithubRepoCache>(key)
+          : typeof store.getJSON === "function"
+            ? await store.getJSON<GithubRepoCache>(key)
+            : null;
+      if (hit?.owner && hit?.repo) {
+        repos.push({ owner: hit.owner, repo: hit.repo });
+      }
+    }
+    return repos;
+  } catch {
+    return [];
   }
 }

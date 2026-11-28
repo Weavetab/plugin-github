@@ -2,37 +2,21 @@
   "$schema": "https://weavetab.dev/schema/plugin.json",
   "name": "@weavetab/plugin-github",
   "displayName": "GitHub",
-  "version": "1.3.0",
-  "description": "Official Weavetab GitHub plugin — modular repository analysis, raw source reads, issues, pull requests, raw diffs, CLI commands, and active-tab DOM inspection without burning browser turns or API quota.",
+  "description": "Official Weavetab GitHub utility — browserless repository analysis, raw file and directory reads, issues, pull requests, diffs, and CLI commands without launching a browser or burning API quota.",
   "entry": "dist/index.js",
-  "agentsMd": "AGENTS.md",
-  "author": {
-    "name": "Weavetab",
-    "url": "https://weavetab.dev",
-    "role": "Core Team"
-  },
-  "license": "MIT",
-  "homepage": "https://github.com/Weavetab/plugin-github",
-  "repository": "https://github.com/Weavetab/plugin-github",
-  "engines": {
-    "weavetab": "^2.6.2",
-    "node": ">=18.0.0"
-  },
-  "environments": [
-    "mcp",
-    "cli",
-    "browser"
+  "instructions": "Browserless GitHub utility (never opens a browser session). Always pass 'repo' as 'owner/repo' or a GitHub URL. Use github_read (with 'paths' or 'dir' + 'full: true') or `weavetab plugin use github get-files` to grab source files from any repo without cloning. Prefer github_read and github_diff over REST calls to save API quota.",
+  "tags": [
+    "GitHub",
+    "Utility",
+    "Developer Tools",
+    "Repository",
+    "Pull Requests",
+    "Official"
   ],
-  "keywords": [
-    "weavetab",
-    "weavetab-plugin",
-    "weavetab-official",
-    "mcp",
-    "github",
-    "repository",
-    "issues",
-    "pull-requests"
-  ],
+  "links": {
+    "github": "https://github.com/Weavetab/plugin-github",
+    "npm": "https://www.npmjs.com/package/@weavetab/plugin-github"
+  },
   "defaultConfig": {
     "cacheTtlMs": 1800000,
     "maxReadLines": 200,
@@ -44,10 +28,6 @@
       "write": true,
       "reason": "Read and persist isolated plugin settings."
     },
-    "cdp": {
-      "evaluate": true,
-      "reason": "Reads URL and DOM on github.com without navigating or mutating."
-    },
     "network": {
       "domains": [
         "api.github.com",
@@ -58,40 +38,44 @@
     },
     "tools": {
       "add": true,
-      "reason": "Registers the 6 modular github_* MCP tools."
+      "reason": "Registers the 5 browserless github_* MCP tools."
     },
     "commands": {
       "add": true,
-      "reason": "Registers repo-summary and pr-diff CLI commands."
+      "reason": "Registers repo-summary, get-files, pr-diff, and issue-search CLI commands."
     },
     "prompts": {
       "add": true,
-      "reason": "Registers /pr-review prompt utility."
+      "reason": "Registers /pr-review and /issue-triage prompts."
     },
     "resources": {
       "add": true,
-      "reason": "Registers @github://ratelimit resource utility."
+      "reason": "Registers @github://ratelimit and @github://repo/{owner}/{repo} resources."
     }
   },
   "tools": [
     {
       "name": "github_analyze",
-      "description": "High-level repository reconnaissance: metadata, default branch, recursive file tree, and README preview. Results are cached in isolated storage.",
+      "description": "Browserless repository reconnaissance: metadata, default branch, recursive file tree, and README preview. Cached in isolated storage.",
+      "requiresSession": false,
       "inputSchema": {
         "type": "object",
+        "required": ["repo"],
         "properties": {
           "repo": {
             "type": "string",
-            "description": "Repository in 'owner/repo' format or GitHub URL (inferred from active tab if omitted)."
+            "description": "Repository in 'owner/repo' format or GitHub URL."
           }
         }
       }
     },
     {
       "name": "github_read",
-      "description": "Fetch raw file contents from raw.githubusercontent.com with zero REST API quota consumption.",
+      "description": "Fetch raw file or directory contents from raw.githubusercontent.com without cloning the repo or opening a browser. Supports explicit paths, directory prefixes ('dir'), extension filters, and full-file mode.",
+      "requiresSession": false,
       "inputSchema": {
         "type": "object",
+        "required": ["repo"],
         "properties": {
           "repo": {
             "type": "string",
@@ -100,7 +84,16 @@
           "paths": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "File paths relative to repository root."
+            "description": "Specific file paths relative to repository root."
+          },
+          "dir": {
+            "type": "string",
+            "description": "Directory prefix to fetch all text files from (e.g. 'src/protocol')."
+          },
+          "ext": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional extension filter when using 'dir' (e.g. ['.ts', '.rs'])."
           },
           "branch": {
             "type": "string",
@@ -110,15 +103,25 @@
             "type": "array",
             "items": { "type": "number" },
             "description": "Optional [start, end] 1-indexed line slice."
+          },
+          "full": {
+            "type": "boolean",
+            "description": "Return full file contents up to 2000 lines instead of default 200-line preview."
+          },
+          "max_files": {
+            "type": "number",
+            "description": "Max files to fetch when using 'dir' (default 15, max 40)."
           }
         }
       }
     },
     {
       "name": "github_issues",
-      "description": "Inspect a single issue with comments or list/search repository issues.",
+      "description": "Inspect a single issue with comments or list/search repository issues without opening a browser.",
+      "requiresSession": false,
       "inputSchema": {
         "type": "object",
+        "required": ["repo"],
         "properties": {
           "repo": {
             "type": "string",
@@ -151,9 +154,11 @@
     },
     {
       "name": "github_pull_request",
-      "description": "Inspect a pull request (changed files, diff stats, comments) or list recent pull requests.",
+      "description": "Inspect a pull request (changed files, diff stats, comments) or list recent pull requests without opening a browser.",
+      "requiresSession": false,
       "inputSchema": {
         "type": "object",
+        "required": ["repo"],
         "properties": {
           "repo": {
             "type": "string",
@@ -177,9 +182,11 @@
     },
     {
       "name": "github_diff",
-      "description": "Fetch raw unified diffs or git patches directly from github.com with zero REST API quota usage.",
+      "description": "Fetch raw unified diffs or git patches directly from github.com with zero REST API quota and no browser session.",
+      "requiresSession": false,
       "inputSchema": {
         "type": "object",
+        "required": ["repo"],
         "properties": {
           "repo": {
             "type": "string",
@@ -208,20 +215,6 @@
           }
         }
       }
-    },
-    {
-      "name": "github_active_tab",
-      "description": "Extract structured repository, PR, issue, or blob state from the active github.com browser tab via local CDP.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "scope": {
-            "type": "string",
-            "enum": ["auto", "summary", "files", "comments", "raw"],
-            "description": "Extraction scope."
-          }
-        }
-      }
     }
   ],
   "commands": [
@@ -229,58 +222,101 @@
       "name": "repo-summary",
       "description": "Fetch repository metadata, default branch, file tree, and README snippet via CLI.",
       "usage": "weavetab plugin use github repo-summary --repo <owner/repo>",
-      "options": [
-        {
-          "name": "repo",
-          "type": "string",
-          "description": "Repository in 'owner/repo' format or full GitHub URL",
-          "required": true
+      "requiresSession": false,
+      "parameters": {
+        "type": "object",
+        "required": ["repo"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "Repository in 'owner/repo' format or full GitHub URL"
+          }
         }
-      ]
+      }
+    },
+    {
+      "name": "get-files",
+      "description": "Fetch raw file or directory contents from a GitHub repo without cloning or opening a browser.",
+      "usage": "weavetab plugin use github get-files --repo <owner/repo> (--paths <a,b> | --dir <folder>) [--full]",
+      "requiresSession": false,
+      "parameters": {
+        "type": "object",
+        "required": ["repo"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "Repository in 'owner/repo' format or full GitHub URL"
+          },
+          "paths": {
+            "type": "string",
+            "description": "Comma-separated file paths relative to repo root"
+          },
+          "dir": {
+            "type": "string",
+            "description": "Directory prefix to fetch all text files from (e.g. 'src/protocol')"
+          },
+          "ext": {
+            "type": "string",
+            "description": "Comma-separated extensions to filter when using --dir (e.g. '.ts,.rs')"
+          },
+          "branch": {
+            "type": "string",
+            "description": "Branch or tag (defaults to repo default branch)"
+          },
+          "full": {
+            "type": "boolean",
+            "description": "Return full files up to 2000 lines instead of 200-line preview"
+          },
+          "max_files": {
+            "type": "number",
+            "description": "Max files when using --dir (default 15, max 40)"
+          }
+        }
+      }
     },
     {
       "name": "pr-diff",
       "description": "Fetch unified diff and stats for a pull request directly from GitHub without API quota.",
       "usage": "weavetab plugin use github pr-diff --repo <owner/repo> --pull_number <n>",
-      "options": [
-        {
-          "name": "repo",
-          "type": "string",
-          "description": "Repository in 'owner/repo' format",
-          "required": true
-        },
-        {
-          "name": "pull_number",
-          "type": "number",
-          "description": "Pull request number",
-          "required": true
+      "requiresSession": false,
+      "parameters": {
+        "type": "object",
+        "required": ["repo", "pull_number"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "Repository in 'owner/repo' format"
+          },
+          "pull_number": {
+            "type": "number",
+            "description": "Pull request number"
+          }
         }
-      ]
+      }
     },
     {
       "name": "issue-search",
       "description": "Search open or closed repository issues by keyword directly via CLI.",
       "usage": "weavetab plugin use github issue-search --repo <owner/repo> --query <text>",
-      "options": [
-        {
-          "name": "repo",
-          "type": "string",
-          "description": "Repository in 'owner/repo' format",
-          "required": true
-        },
-        {
-          "name": "query",
-          "type": "string",
-          "description": "Keywords to search",
-          "required": true
-        },
-        {
-          "name": "limit",
-          "type": "number",
-          "description": "Max issues to return (default 5)",
-          "required": false
+      "requiresSession": false,
+      "parameters": {
+        "type": "object",
+        "required": ["repo", "query"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "Repository in 'owner/repo' format"
+          },
+          "query": {
+            "type": "string",
+            "description": "Keywords to search"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max issues to return (default 5)"
+          }
         }
-      ]
+      }
     }
   ],
   "prompts": [
@@ -325,9 +361,9 @@
       "mimeType": "application/json"
     },
     {
-      "name": "github-context",
-      "uri": "github://context",
-      "description": "Active tab GitHub DOM context (current repository, branch, open PR, or issue metadata).",
+      "name": "github-repo",
+      "uriTemplate": "github://repo/{owner}/{repo}",
+      "description": "Cached repository overview, default branch, file tree, and README snippet.",
       "mimeType": "application/json"
     }
   ]

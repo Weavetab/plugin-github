@@ -18,6 +18,7 @@ import {
   githubDiff,
   githubActiveTab,
 } from "./github.js";
+import { listCachedRepos, loadRepoCache } from "./cache.js";
 
 export * from "./types.js";
 export * from "./github.js";
@@ -25,12 +26,12 @@ export * from "./repoContext.js";
 export * from "./rateLimiter.js";
 export * from "./cache.js";
 
-function makeRunContext(rawCtx: any): GithubRunContext {
-  const cfg = rawCtx?.config || {};
-  const session = rawCtx?.tab?.session || rawCtx?.session || (rawCtx?.Runtime ? rawCtx : undefined);
+function makeRunContext(rawCtx: any, fallbackCtx?: PluginContext): GithubRunContext {
+  const cfg = rawCtx?.config ?? fallbackCtx?.config ?? {};
+  const store = rawCtx?.storage ?? fallbackCtx?.storage ?? null;
   return {
-    session,
-    store: rawCtx?.storage || null,
+    session: undefined,
+    store,
     cacheTtlMs: typeof cfg.cacheTtlMs === "number" ? cfg.cacheTtlMs : 1800000,
     maxReadLines: typeof cfg.maxReadLines === "number" ? cfg.maxReadLines : 200,
     defaultIssueLimit: typeof cfg.defaultIssueLimit === "number" ? cfg.defaultIssueLimit : 5,
@@ -38,9 +39,16 @@ function makeRunContext(rawCtx: any): GithubRunContext {
   };
 }
 
-function wrapText(res: unknown) {
+function splitList(val: string | string[] | undefined): string[] | undefined {
+  if (!val) return undefined;
+  const arr = Array.isArray(val) ? val : val.split(",");
+  const cleaned = arr.map((s) => s.trim()).filter(Boolean);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function wrapText(payload: unknown) {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(res, null, 2) }],
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
   };
 }
 
@@ -54,6 +62,33 @@ export const repoSummaryCommand = defineCommand({
   },
   handler: async (args: { repo: string }, ctx: any) => {
     return await githubAnalyze(makeRunContext(ctx), args.repo);
+  },
+});
+
+export const getFilesCommand = defineCommand({
+  name: "get-files",
+  description: "Fetch raw file or directory contents from a GitHub repo without cloning or opening a browser.",
+  usage: "weavetab plugin use github get-files --repo <owner/repo> (--paths <a,b> | --dir <folder>) [--full]",
+  requiresSession: false,
+  schema: {
+    repo: z.string().describe("Repository in 'owner/repo' format or full GitHub URL"),
+    paths: z.union([z.string(), z.array(z.string())]).optional().describe("Comma-separated file paths or array"),
+    dir: z.string().optional().describe("Directory prefix to fetch all text files from (e.g. 'src/protocol')"),
+    ext: z.union([z.string(), z.array(z.string())]).optional().describe("Filter extensions when using --dir (e.g. '.ts,.rs')"),
+    branch: z.string().optional().describe("Branch or tag (defaults to repo default branch)"),
+    full: z.boolean().optional().describe("Return full files up to 2000 lines instead of 200-line preview"),
+    max_files: z.number().optional().describe("Max files when using --dir (default 15, max 40)"),
+  },
+  handler: async (args: any, ctx: any) => {
+    return await githubRead(makeRunContext(ctx), {
+      repo: args.repo,
+      paths: splitList(args.paths),
+      dir: args.dir,
+      ext: splitList(args.ext),
+      branch: args.branch,
+      full: Boolean(args.full),
+      max_files: args.max_files ? Number(args.max_files) : undefined,
+    });
   },
 });
 
@@ -127,27 +162,38 @@ export const githubRateLimitResource = defineResource({
   },
 });
 
-export const githubContextResource = defineResource({
-  name: "github-context",
-  uri: "github://context",
-  description: "Active tab GitHub DOM context (current repository, branch, open PR, or issue metadata).",
+export const githubRepoResource = defineResource({
+  name: "github-repo",
+  uriTemplate: "github://repo/{owner}/{repo}",
+  description: "Cached repository overview, default branch, file tree, and README snippet.",
   mimeType: "application/json",
-  read: async (_uri: string, _vars: Record<string, string | string[]>, rawCtx: any) => {
-    const runCtx = makeRunContext(rawCtx);
-    if (!runCtx.session) {
-      return JSON.stringify({ error: "no_active_session", message: "Attach an active browser tab on github.com to read DOM context." }, null, 2);
-    }
-    const tabState = await githubActiveTab(runCtx, { scope: "auto" });
-    return JSON.stringify(tabState, null, 2);
+  list: async (ctx) => {
+    const repos = await listCachedRepos(ctx.storage);
+    return repos.map(({ owner, repo }) => ({
+      uri: `github://repo/${owner}/${repo}`,
+      name: `${owner}/${repo}`,
+      description: `Cached GitHub snapshot for ${owner}/${repo}`,
+      mimeType: "application/json",
+    }));
+  },
+  read: async (_uri, vars, ctx) => {
+    const owner = String(vars.owner || "");
+    const repo = String(vars.repo || "");
+    const runCtx = makeRunContext(ctx);
+    const cached = await loadRepoCache(owner, repo, runCtx.store, runCtx.cacheTtlMs);
+    if (cached) return JSON.stringify(cached, null, 2);
+    const fresh = await githubAnalyze(runCtx, `${owner}/${repo}`);
+    return JSON.stringify(fresh, null, 2);
   },
 });
 
 export const githubPlugin = definePlugin({
   name: "@weavetab/plugin-github",
-  version: "1.3.0",
+  version: "2.0.0",
   description:
-    "Official Weavetab GitHub plugin — modular repository analysis, raw source reads, issues, pull requests, raw diffs, CLI commands, and active-tab DOM inspection.",
-  agentsMd: "AGENTS.md",
+    "Official Weavetab GitHub utility — browserless repository analysis, raw file and directory reads, issues, pull requests, diffs, and CLI commands without launching a browser or burning API quota.",
+  instructions:
+    "Browserless GitHub utility (never opens a browser session). Always pass 'repo' as 'owner/repo' or a GitHub URL. Use github_read (with 'paths' or 'dir' + 'full: true') or `weavetab plugin use github get-files` to grab source files from any repo without cloning. Prefer github_read and github_diff over REST calls to save API quota.",
   defaultConfig: {
     cacheTtlMs: 1800000,
     maxReadLines: 200,
@@ -159,48 +205,43 @@ export const githubPlugin = definePlugin({
       write: true,
       reason: "Read and persist isolated plugin settings.",
     },
-    cdp: {
-      evaluate: true,
-      reason: "Reads URL and DOM on github.com without navigating or mutating.",
-    },
     network: {
       domains: ["api.github.com", "raw.githubusercontent.com", "github.com"],
       reason: "Fetches repository metadata, issues, PRs, raw files, and diffs from GitHub.",
     },
     tools: {
       add: true,
-      reason: "Registers the 6 modular github_* MCP tools.",
+      reason: "Registers the 5 browserless github_* MCP tools.",
     },
     commands: {
       add: true,
-      reason: "Registers repo-summary and pr-diff CLI commands.",
+      reason: "Registers repo-summary, get-files, pr-diff, and issue-search CLI commands.",
     },
     prompts: {
       add: true,
-      reason: "Registers /pr-review prompt utility.",
+      reason: "Registers /pr-review and /issue-triage prompts.",
     },
     resources: {
       add: true,
-      reason: "Registers @github://ratelimit resource utility.",
+      reason: "Registers @github://ratelimit and @github://repo/{owner}/{repo} resources.",
     },
   },
-  commands: [repoSummaryCommand, prDiffCommand],
-  prompts: [prReviewPrompt],
-  resources: [githubRateLimitResource],
+  commands: [repoSummaryCommand, getFilesCommand, prDiffCommand, issueSearchCommand],
+  prompts: [prReviewPrompt, issueTriagePrompt],
+  resources: [githubRateLimitResource, githubRepoResource],
 
   async onLoad(ctx: PluginContext): Promise<void> {
     ctx.mcp.registerTool(
       defineTool({
         name: "github_analyze",
         description:
-          "High-level repository reconnaissance: metadata, default branch, recursive file tree, and README preview. Results are cached in isolated storage.",
+          "Browserless repository reconnaissance: metadata, default branch, recursive file tree, and README preview. Cached in isolated storage.",
         requiresSession: false,
         schema: {
-          repo: z.string().optional().describe("Repository in 'owner/repo' format or GitHub URL (inferred from active tab if omitted)."),
+          repo: z.string().describe("Repository in 'owner/repo' format or GitHub URL."),
         },
-        handler: async (args: { repo?: string }, rawCtx: any) => {
-          const runCtx = makeRunContext(rawCtx || ctx);
-          const res = await githubAnalyze(runCtx, args.repo);
+        handler: async (args: { repo: string }, rawCtx: any) => {
+          const res = await githubAnalyze(makeRunContext(rawCtx, ctx), args.repo);
           return wrapText(res);
         },
       })
@@ -210,17 +251,20 @@ export const githubPlugin = definePlugin({
       defineTool({
         name: "github_read",
         description:
-          "Fetch raw file contents from raw.githubusercontent.com with zero REST API quota consumption.",
+          "Fetch raw file or directory contents from raw.githubusercontent.com without cloning the repo or opening a browser. Supports explicit paths, directory prefixes ('dir'), extension filters, and full-file mode.",
         requiresSession: false,
         schema: {
-          repo: z.string().optional().describe("Repository in 'owner/repo' format or GitHub URL."),
-          paths: z.array(z.string()).optional().describe("File paths relative to repository root."),
+          repo: z.string().describe("Repository in 'owner/repo' format or GitHub URL."),
+          paths: z.array(z.string()).optional().describe("Specific file paths relative to repo root."),
+          dir: z.string().optional().describe("Directory prefix to fetch all text files from (e.g. 'src/protocol')."),
+          ext: z.array(z.string()).optional().describe("Optional extension filter when using 'dir' (e.g. ['.ts', '.rs'])."),
           branch: z.string().optional().describe("Target branch or tag (defaults to cached default branch or 'main')."),
           line_range: z.array(z.number()).optional().describe("Optional [start, end] 1-indexed line slice."),
+          full: z.boolean().optional().describe("Return full file contents up to 2000 lines instead of default 200-line preview."),
+          max_files: z.number().optional().describe("Max files to fetch when using 'dir' (default 15, max 40)."),
         },
         handler: async (args: any, rawCtx: any) => {
-          const runCtx = makeRunContext(rawCtx || ctx);
-          const res = await githubRead(runCtx, args);
+          const res = await githubRead(makeRunContext(rawCtx, ctx), args);
           return wrapText(res);
         },
       })
@@ -229,10 +273,10 @@ export const githubPlugin = definePlugin({
     ctx.mcp.registerTool(
       defineTool({
         name: "github_issues",
-        description: "Inspect a single issue with comments or list/search repository issues.",
+        description: "Inspect a single issue with comments or list/search repository issues without opening a browser.",
         requiresSession: false,
         schema: {
-          repo: z.string().optional().describe("Repository in 'owner/repo' format or GitHub URL."),
+          repo: z.string().describe("Repository in 'owner/repo' format or GitHub URL."),
           number: z.number().optional().describe("Specific issue number to fetch with timeline comments."),
           search: z.string().optional().describe("Search query string for repository issues."),
           labels: z.array(z.string()).optional().describe("Filter by label names."),
@@ -240,8 +284,7 @@ export const githubPlugin = definePlugin({
           limit: z.number().optional().describe("Max issues to return (default 5)."),
         },
         handler: async (args: any, rawCtx: any) => {
-          const runCtx = makeRunContext(rawCtx || ctx);
-          const res = await githubIssues(runCtx, args);
+          const res = await githubIssues(makeRunContext(rawCtx, ctx), args);
           return wrapText(res);
         },
       })
@@ -250,17 +293,16 @@ export const githubPlugin = definePlugin({
     ctx.mcp.registerTool(
       defineTool({
         name: "github_pull_request",
-        description: "Inspect a pull request (changed files, diff stats, comments) or list recent pull requests.",
+        description: "Inspect a pull request (changed files, diff stats, comments) or list recent pull requests without opening a browser.",
         requiresSession: false,
         schema: {
-          repo: z.string().optional().describe("Repository in 'owner/repo' format or GitHub URL."),
+          repo: z.string().describe("Repository in 'owner/repo' format or GitHub URL."),
           number: z.number().optional().describe("Specific pull request number."),
           state: z.enum(["open", "closed", "all"]).optional().describe("PR state filter."),
           limit: z.number().optional().describe("Max PRs to return when listing (default 10)."),
         },
         handler: async (args: any, rawCtx: any) => {
-          const runCtx = makeRunContext(rawCtx || ctx);
-          const res = await githubPullRequest(runCtx, args);
+          const res = await githubPullRequest(makeRunContext(rawCtx, ctx), args);
           return wrapText(res);
         },
       })
@@ -270,10 +312,10 @@ export const githubPlugin = definePlugin({
       defineTool({
         name: "github_diff",
         description:
-          "Fetch raw unified diffs or git patches directly from github.com with zero REST API quota usage.",
+          "Fetch raw unified diffs or git patches directly from github.com with zero REST API quota and no browser session.",
         requiresSession: false,
         schema: {
-          repo: z.string().optional().describe("Repository in 'owner/repo' format or GitHub URL."),
+          repo: z.string().describe("Repository in 'owner/repo' format or GitHub URL."),
           pull_number: z.number().optional().describe("Pull request number to fetch diff for."),
           commit_sha: z.string().optional().describe("Commit SHA to fetch diff for."),
           base: z.string().optional().describe("Base branch or commit for compare diff."),
@@ -281,43 +323,17 @@ export const githubPlugin = definePlugin({
           format: z.enum(["diff", "patch"]).optional().describe("Output format: 'diff' or 'patch'."),
         },
         handler: async (args: any, rawCtx: any) => {
-          const runCtx = makeRunContext(rawCtx || ctx);
-          const res = await githubDiff(runCtx, args);
+          const res = await githubDiff(makeRunContext(rawCtx, ctx), args);
           return wrapText(res);
         },
       })
     );
 
-    ctx.mcp.registerTool(
-      defineTool({
-        name: "github_active_tab",
-        description:
-          "Extract structured repository, PR, issue, or blob state from the active github.com browser tab via local CDP.",
-        requiresSession: true,
-        schema: {
-          scope: z.enum(["auto", "summary", "files", "comments", "raw"]).optional().describe("Extraction scope."),
-        },
-        handler: async (args: any, rawCtx: any) => {
-          const runCtx = makeRunContext(rawCtx || ctx);
-          const res = await githubActiveTab(runCtx, args);
-          return wrapText(res);
-        },
-      })
-    );
-
-    ctx.cli?.registerCommand?.(repoSummaryCommand);
-    ctx.cli?.registerCommand?.(prDiffCommand);
-    ctx.cli?.registerCommand?.(issueSearchCommand);
-    ctx.mcp?.registerPrompt?.(prReviewPrompt);
-    ctx.mcp?.registerPrompt?.(issueTriagePrompt);
-    ctx.mcp?.registerResource?.(githubRateLimitResource);
-    ctx.mcp?.registerResource?.(githubContextResource);
-
-    ctx.logger?.info("@weavetab/plugin-github loaded");
+    ctx.logger?.info("github utility loaded");
   },
 
   async onUnload(ctx: PluginContext): Promise<void> {
-    ctx.logger?.info("@weavetab/plugin-github unloaded");
+    ctx.logger?.info("github utility unloaded");
   },
 });
 

@@ -1,125 +1,85 @@
 # `@weavetab/plugin-github`
 
-> Official [Weavetab](https://weavetab.dev) plugin that gives the agent first-class, modular GitHub
-> access — analyze repositories, read raw source, search issues, examine pull requests, fetch raw diffs,
-> and inspect active tabs directly — **without burning browser turns or API quota**.
+> Official [Weavetab](https://weavetab.dev) **browserless GitHub utility** — inspect repositories, pull raw source files or entire subdirectories without `git clone`, check pull requests, search issues, and fetch raw diffs **without launching a browser session or burning API quota**.
 
 [![Trust: Official](https://img.shields.io/badge/trust-official-1e3a8a.svg?style=flat-square)](https://weavetab.dev)
-[![Engine: Weavetab >=2.6.0](https://img.shields.io/badge/engine-weavetab_%3E%3D2.6.0-black.svg?style=flat-square)](https://weavetab.dev)
+[![Engine: Weavetab >=2.6.4](https://img.shields.io/badge/engine-weavetab_%3E%3D2.6.4-black.svg?style=flat-square)](https://weavetab.dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 
 ---
 
-## Why
+## Why v2.0
 
-GitHub capabilities ship as an official modular plugin rather than polluting the core server. The tools are cleanly separated into dedicated, descriptive MCP tools prefixed with `github_`.
-
-In addition to standard GitHub REST capabilities, the plugin includes **quota-free tools** (`github_read` direct branch reads, `github_diff`, `github_active_tab`) that operate completely outside GitHub's unauthenticated 60 requests/hour REST API rate limit and support private repositories currently active in the user's browser.
+- **Zero browser sessions**: Every tool and CLI command runs with `requiresSession: false` and requests no CDP permissions. Checking a PR or pulling reference files from another repo never spawns or attaches to Chrome.
+- **Read repo subsystems without cloning**: `github_read` and `weavetab plugin use github get-files` fetch explicit file lists or entire directory prefixes (`--dir src/protocol --ext .ts --full`) directly from `raw.githubusercontent.com`.
+- **Quota-free paths**: Raw file reads (`github_read`) and unified diffs (`github_diff`) bypass GitHub's 60 req/hr unauthenticated REST limit.
 
 ## Install
 
 ```bash
-weavetab plugin add github         # resolves to the official @weavetab/plugin-github
+weavetab plugin add github
 # or explicitly
 weavetab plugin add @weavetab/plugin-github
 ```
 
-Because the package name starts with `@weavetab/plugin-`, it is automatically treated as
-**Official** — fully trusted, no verification prompt.
+---
 
-Restart the Weavetab MCP server to activate the tools.
+## MCP Tools (All `requiresSession: false`)
 
-## The Tools
-
-### 1. `github_analyze`
-High-level repository reconnaissance: metadata, default branch, recursive file tree, and README preview. Results are cached in isolated storage (configurable TTL).
-- **Parameters**: `repo` *(optional, falls back to active tab URL)*.
-
-### 2. `github_read` *(Zero REST API Quota)*
-Fetch raw file contents from `raw.githubusercontent.com`.
-- **Parameters**:
-  - `paths` *(required)*: Array of file paths relative to repo root.
-  - `repo` *(optional)*: Target repository slug or URL.
-  - `branch` *(optional)*: Explicit branch/tag. Avoids API discovery calls.
-  - `line_range` *(optional)*: `[start, end]` 1-indexed lines.
-
-### 3. `github_issues`
-Search, list, or inspect issues and timeline comments.
-- **Parameters**:
-  - `repo` *(optional)*: Target repository slug or URL.
-  - `number` *(optional)*: Specific issue number for full details & comments.
-  - `search` *(optional)*: Search query string.
-  - `labels` *(optional)*: Filter by labels.
-  - `state` *(optional)*: `open` · `closed` · `all`.
-  - `limit` *(optional)*: Max issues to return (default `5`).
-
-### 4. `github_pull_request`
-Examine pull request details, changed files, diff stats, and comments, or list recent pull requests.
-- **Parameters**:
-  - `repo` *(optional)*: Target repository slug or URL.
-  - `number` *(optional)*: PR number for full details & changed files list.
-  - `state` *(optional)*: `open` · `closed` · `all`.
-  - `limit` *(optional)*: Max PRs when listing (default `10`).
-
-### 5. `github_diff` *(Zero API Quota)*
-Fetch raw git diffs or patches directly from `github.com` without consuming REST API rate limits.
-- **Parameters**:
-  - `repo` *(optional)*: Target repository slug or URL.
-  - `pull_number` *(optional)*: Pull request number to fetch diff or patch for.
-  - `commit_sha` *(optional)*: Commit SHA to fetch diff or patch for.
-  - `base` + `head` *(optional)*: Compare range.
-  - `format` *(optional)*: `diff` (unified diff) or `patch` (git patch format). Default `diff`.
-
-### 6. `github_active_tab` *(Zero API Quota & Private Repo Support)*
-Inspect the active browser tab on `github.com` via local CDP evaluation. Extracts repository overview, open PR/issue discussion, or file content directly from the browser DOM with ZERO network or API calls.
-- **Parameters**:
-  - `scope` *(optional)*: `auto` · `summary` · `files` · `comments` · `raw`.
+1. **`github_analyze`** — Repo metadata, default branch, recursive file tree, and README preview (cached).
+2. **`github_read`** — Fetch raw file or directory contents from `raw.githubusercontent.com`.
+   - `repo` *(required)*: `owner/repo` or GitHub URL.
+   - `paths`: Array of specific file paths.
+   - `dir`: Directory prefix (e.g. `"src/protocol"`) to pull all text files under that folder.
+   - `ext`: Optional extension filter when using `dir` (e.g. `[".ts", ".rs"]`).
+   - `branch`: Explicit branch/tag.
+   - `line_range`: `[start, end]` 1-indexed line slice.
+   - `full`: `true` to lift the default 200-line preview cap up to 2000 lines.
+   - `max_files`: Cap for `dir` reads (default `15`, max `40`).
+3. **`github_issues`** — Inspect a single issue with comments or list/search repository issues.
+4. **`github_pull_request`** — Inspect PR details, changed files, and comments, or list recent PRs.
+5. **`github_diff`** — Fetch raw unified diffs or git patches directly from `github.com` (zero API quota).
 
 ---
 
-## Examples
+## CLI Commands (All `requiresSession: false`)
 
-```jsonc
-// Analyze repository structure
-github_analyze({ "repo": "weavetab/mcp" })
+```bash
+# Grab specific files or a whole subsystem without cloning
+weavetab plugin use github get-files --repo owner/repo --paths src/index.ts,src/codec.ts --full
+weavetab plugin use github get-files --repo owner/repo --dir src/protocol --ext .ts,.rs --full
 
-// Read file directly without consuming API rate limit
-github_read({ "repo": "weavetab/mcp", "paths": ["src/index.ts"], "line_range": [1, 50] })
+# Repo summary & file tree
+weavetab plugin use github repo-summary --repo owner/repo
 
-// Search issues by label
-github_issues({ "repo": "weavetab/mcp", "labels": ["bug"], "state": "open" })
+# Pull request diff (zero REST API quota)
+weavetab plugin use github pr-diff --repo owner/repo --pull_number 42
 
-// Inspect Pull Request #42
-github_pull_request({ "repo": "weavetab/mcp", "number": 42 })
-
-// Fetch raw pull request diff (0 API quota used)
-github_diff({ "repo": "weavetab/mcp", "pull_number": 42, "format": "diff" })
-
-// Extract active GitHub tab data from browser DOM
-github_active_tab({ "scope": "auto" })
+# Issue search
+weavetab plugin use github issue-search --repo owner/repo --query "rate limit" --limit 5
 ```
+
+---
+
+## Utilities (`/` Prompts & `@` Resources)
+
+- **`/pr-review`** (`repo`, `pr`) — Structured security, performance, and regression PR review workflow.
+- **`/issue-triage`** (`repo`, `issue`) — Root-cause diagnosis and fix-planning workflow.
+- **`@github://ratelimit`** — Current GitHub REST API rate-limit budget.
+- **`@github://repo/{owner}/{repo}`** — Cached repo overview, tree, and README (auto-listed in the `@` picker).
 
 ---
 
 ## Configuration
 
-Written to `~/.weavetab/plugins/@weavetab_plugin-github/config.json` on first load:
-
-```json
-{
-  "cacheTtlMs": 1800000,
-  "maxReadLines": 200,
-  "defaultIssueLimit": 5,
-  "token": ""
-}
-```
+Stored in `~/.weavetab/plugins/@weavetab_plugin-github/config.json`:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `cacheTtlMs` | `1800000` (30 min) | How long an `analyze` result stays cached. |
-| `maxReadLines` | `200` | Max lines returned before truncation. |
-| `defaultIssueLimit` | `5` | Default issue count limit. |
-| `token` | `""` | Optional GitHub Personal Access Token (`GITHUB_TOKEN`), bumps rate limit from 60 to 5,000 req/hr. |
+| `cacheTtlMs` | `1800000` (30 min) | How long `analyze` results stay cached. |
+| `maxReadLines` | `200` | Default line cap when `full` is not set. |
+| `defaultIssueLimit` | `5` | Default issue list limit. |
+| `token` | `""` | Optional GitHub PAT (`GITHUB_TOKEN`), bumps REST quota to 5,000 req/hr. |
 
 ---
 
@@ -128,6 +88,8 @@ Written to `~/.weavetab/plugins/@weavetab_plugin-github/config.json` on first lo
 | Permission | Why |
 |---|---|
 | `config.read` / `config.write` | Read and persist isolated plugin settings. |
-| `cdp.evaluate` | Reads URL and DOM on github.com without navigating or mutating. |
 | `network.domains` | `api.github.com`, `raw.githubusercontent.com`, `github.com`. |
-| `tools.add` | Registers the 6 `github_*` MCP tools. |
+| `tools.add` | Registers the 5 browserless `github_*` MCP tools. |
+| `commands.add` | Registers `repo-summary`, `get-files`, `pr-diff`, and `issue-search` CLI commands. |
+| `prompts.add` | Registers `/pr-review` and `/issue-triage` prompts. |
+| `resources.add` | Registers `@github://ratelimit` and `@github://repo/{owner}/{repo}` resources. |
